@@ -1,0 +1,146 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "westyx-nexus-sdk"
+# Version is overwritten by CI from the Git tag (hatch version <ver>). 0.0.0 is a fallback.
+version = "0.0.0"
+description = "Official Python SDK for the Westyx Nexus secrets, configs, and feature flags platform."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "Westyx", email = "hello@westyx.dev" },
+]
+keywords = ["secrets", "feature-flags", "config", "westyx", "nexus"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    # 0.26 is the floor: 0.25 pins httpcore<0.19, which fails to import on
+    # Python 3.14. 0.26 moved to httpcore 1.0.x, which supports 3.14.
+    "httpx>=0.26,<1.0",
+]
+
+[project.optional-dependencies]
+django = ["django>=4.2"]
+fastapi = ["fastapi>=0.100"]
+flask = ["flask>=2.3"]
+# The aws_iam WIF provider signs an STS GetCallerIdentity request with botocore's
+# SigV4 signer + the standard AWS credential/region chain. botocore is an optional
+# extra so the base SDK stays dependency-light for the OIDC providers.
+aws-iam = ["botocore>=1.31"]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5",
+    "pytest-randomly>=3.15",
+    "botocore>=1.31",
+    "mypy>=1.11",
+    "pyright>=1.1.380",
+    "ruff>=0.6",
+    "bandit>=1.7",
+]
+
+[project.urls]
+Homepage = "https://westyx.dev"
+Documentation = "https://docs.westyx.dev/sdks/python"
+Repository = "https://github.com/westyxdev/nexus-sdk-python"
+Issues = "https://github.com/westyxdev/nexus-sdk-python/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/westyx_nexus"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/README.md",
+    "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "nexus_openfeature/src", "tests/typing"]
+
+# The framework integrations import optional extras. Two things vary by
+# environment: whether the extra is installed at all, and whether it ships type
+# information. django and botocore ship neither py.typed nor bundled stubs, so
+# they resolve to Any even when present. Silencing the import per module keeps
+# the check identical whether or not the extra is installed, which matters
+# because CI lints a matrix that does not always have every extra.
+[[tool.mypy.overrides]]
+module = ["django.*", "botocore.*", "flask.*", "fastapi.*", "openfeature.*"]
+ignore_missing_imports = true
+
+# NexusAppConfig must subclass django.apps.AppConfig, which is Any per the above.
+[[tool.mypy.overrides]]
+module = "westyx_nexus.django"
+disallow_subclassing_any = false
+
+[tool.pyright]
+include = ["src", "nexus_openfeature/src", "tests/typing"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+# django and botocore ship no type information; the optional extras are also
+# absent from some CI jobs. Same rationale as the mypy overrides above.
+reportMissingImports = "none"
+reportMissingModuleSource = "none"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "UP",        # pyupgrade
+    "B",         # flake8-bugbear
+    "S",         # flake8-bandit
+    "SIM",       # flake8-simplify
+    "RUF",       # ruff-specific
+    "PL",        # pylint
+    "FURB",      # refurb
+    "PYI",       # flake8-pyi
+    "BLE",       # flake8-blind-except
+]
+ignore = [
+    # Every "magic value" in this SDK is an HTTP status code compared against
+    # a response. `401` is more legible than `HTTPStatus.UNAUTHORIZED`, and
+    # naming each one would add 47 constants that restate the standard.
+    "PLR2004",
+    # The framework integrations and the aws_iam WIF provider import their
+    # optional extra lazily, inside the function that needs it, so the base
+    # SDK stays importable without it. That is the design, not an oversight.
+    "PLC0415",
+    # Complexity metrics. The status-code dispatch chains and the client
+    # constructor are wide by nature; splitting them to satisfy a counter
+    # would obscure rather than clarify.
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert on hardcoded fixtures and deliberately exercise failure paths.
+"tests/**" = ["S101", "S105", "S106", "S107", "PLR2004"]
+"nexus_openfeature/tests/**" = ["S101", "S105", "S106", "S107", "PLR2004"]

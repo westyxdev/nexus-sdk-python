@@ -1,0 +1,24 @@
+{
+  "synced_at": "2026-11-24T10:00:00Z",
+  "key_type": "sk",
+  "service_kind": "backend",
+  "configs": {
+    "app.name": {"value": "checkout", "source": "service"},
+    "limits.max": {"value": 9007199254740993, "source": "service"},
+    "ratio": {"value": 0.25, "source": "env"},
+    "feature.on": {"value": false, "source": "service"},
+    "nested": {"value": {"a": [1, 2, {"b": null}], "big": 9007199254740993}, "source": "umbrella:5b1f"},
+    "list": {"value": ["x", "y"], "source": "service"},
+    "unset": {"value": null, "source": "service"},
+    "text.false": {"value": "false", "source": "service"}
+  },
+  "secrets": {
+    "DB_PASSWORD": {"value": "hunter2", "version": 3, "type": "text", "source": "service"}
+  },
+  "flags": {
+    "checkout.v2": {"is_active": true, "source": "service"}
+  },
+  "errors": [
+    {"code": "secret_not_set", "resource_type": "secret", "key": "API_TOKEN", "detail": "The secret has no value yet."}
+  ]
+}

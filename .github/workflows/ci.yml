@@ -1,0 +1,439 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_ROOT_USER_ACTION: "ignore"
+
+jobs:
+  lint-and-security:
+    name: Lint & Security
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run ruff, mypy, pyright, bandit, and pip-audit
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            docker.io/library/python:3.11.18-slim \
+            bash -ec '
+              apt-get -o Acquire::ForceIPv4=true update -qq
+              apt-get -o Acquire::ForceIPv4=true install -y -qq --no-install-recommends libatomic1 >/dev/null
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m venv .venv
+              .venv/bin/python -m pip install -q pip setuptools
+              .venv/bin/python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk pip-audit
+              .venv/bin/python -m pip install -q -e nexus_openfeature/ --no-deps
+              echo "==> ruff"
+              .venv/bin/ruff check .
+              echo "==> mypy"
+              .venv/bin/mypy
+              echo "==> pyright"
+              .venv/bin/pyright
+              echo "==> bandit"
+              .venv/bin/bandit -r src nexus_openfeature/src
+              echo "==> pip-audit"
+              .venv/bin/pip-audit --skip-editable --progress-spinner off
+            '
+
+  security-trivy:
+    name: Trivy
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Trivy filesystem scan
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-trivy-cache:/root/.cache \
+            docker.io/aquasec/trivy:0.76.2 \
+            fs --exit-code 1 --scanners vuln,secret --skip-dirs .venv --skip-dirs .cache /src
+
+  test-pytest:
+    name: Pytest (${{ matrix.py_version }})
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        py_version: ["3.11.18", "3.12.16", "3.13.18", "3.14.10", "3.15.2"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run pytest on Python ${{ matrix.py_version }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            "docker.io/library/python:${{ matrix.py_version }}-slim" \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              pytest -q tests
+              pytest -q nexus_openfeature/tests
+            '
+
+  test-floor:
+    name: Floor (3.11 + extras floor)
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run pytest against declared dependency floors
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            docker.io/library/python:3.11.18-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              python -m pip install -q -c ci/floor.txt "httpx==0.28.1" -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              pytest -q tests
+              pytest -q nexus_openfeature/tests
+            '
+
+  test-openfeature-floor:
+    name: OpenFeature Floor (0.8.2)
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run OpenFeature tests against openfeature-sdk 0.8.2
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            docker.io/library/python:3.15.2-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              env -u PIP_CONSTRAINT python -m pip install -q "openfeature-sdk==0.8.2"
+              pytest -q nexus_openfeature/tests
+            '
+
+  test-httpx-floor:
+    name: httpx Floor (0.26.0)
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run tests against httpx 0.26.0 on Python 3.15
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            docker.io/library/python:3.15.2-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              env -u PIP_CONSTRAINT python -m pip install -q "httpx==0.26.0"
+              python -c "import httpx; assert httpx.__version__ == \"0.26.0\", httpx.__version__"
+              pytest -q tests
+            '
+
+  test-httpx-forward:
+    name: httpx Forward (0.29.0)
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run tests against httpx 0.29.0
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            docker.io/library/python:3.15.2-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              env -u PIP_CONSTRAINT python -m pip install -q "httpx==0.29.0"
+              pytest -q tests
+            '
+
+  coverage:
+    name: Coverage
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run coverage for both distributions
+        run: |
+          mkdir -p "$PWD/_coverage/nexus_openfeature"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/_coverage:/out" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            docker.io/library/python:3.12.16-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              python -m pip install -q -e ".[dev,django,fastapi,flask,aws-iam]" openfeature-sdk
+              python -m pip install -q -e nexus_openfeature/ --no-deps
+              pytest --cov=westyx_nexus --cov-report=xml:/out/coverage.xml --cov-report=term --junitxml=/out/junit.xml tests
+              cd nexus_openfeature
+              pytest --cov=nexus_openfeature --cov-report=xml:/out/nexus_openfeature/coverage.xml tests/
+              chown -R "${HOST_UID}:${HOST_GID}" /out
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: |
+            _coverage/coverage.xml
+            _coverage/junit.xml
+            _coverage/nexus_openfeature/coverage.xml
+          retention-days: 7
+
+  sonarqube:
+    name: SonarQube
+    if: github.ref == 'refs/heads/main'
+    needs: [coverage]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-reports
+          path: .
+      - name: Run SonarQube scanner
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/usr/src" \
+            -e HOME=/tmp \
+            -e SONAR_USER_HOME=/tmp/.sonar \
+            -e SONAR_HOST_URL="$SONAR_HOST_URL" \
+            -e SONAR_TOKEN="$SONAR_TOKEN" \
+            docker.io/sonarsource/sonar-scanner-cli:12.1.0.3233_8.0.1 \
+            -Dsonar.working.directory=/tmp/sonar-work \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN"
+
+  build-wheels:
+    name: Build & Verify Wheels
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - lint-and-security
+      - security-trivy
+      - test-pytest
+      - test-floor
+      - test-openfeature-floor
+      - test-httpx-floor
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify tag is reachable from origin/main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "ERROR: Tag $GITHUB_REF_NAME is not on origin/main. Refusing to publish."
+            exit 1
+          fi
+      - name: Build and verify both distributions
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$PWD/_dist/sdk" "$PWD/_dist/openfeature"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/_dist:/out" \
+            -v nexus-python-pip-cache:/root/.cache/pip \
+            -e PIP_CACHE_DIR=/root/.cache/pip \
+            -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+            -e PIP_ROOT_USER_ACTION=ignore \
+            -e VERSION="$VERSION" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            docker.io/library/python:3.12.16-slim \
+            bash -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              export PIP_CONSTRAINT=/tmp/work/ci/requirements.txt
+              sed -i -E "s/^version *= *\"[^\"]*\"/version = \"${VERSION}\"/" pyproject.toml nexus_openfeature/pyproject.toml
+              sed -i -E "s/\"westyx-nexus-sdk>=[^\"]*\"/\"westyx-nexus-sdk>=${VERSION}\"/" nexus_openfeature/pyproject.toml
+              grep -q "westyx-nexus-sdk>=${VERSION}" nexus_openfeature/pyproject.toml
+
+              python -m pip install -q build hatchling twine
+
+              echo "==> Building westyx-nexus-sdk v${VERSION}"
+              python -m build --no-isolation
+              python -m twine check --strict dist/*
+              python -m zipfile -l dist/*.whl | grep -q "westyx_nexus/_version.py"
+
+              python -m venv /tmp/verify
+              /tmp/verify/bin/pip install -q --no-deps dist/*.whl
+              /tmp/verify/bin/pip install -q httpx
+              /tmp/verify/bin/python - <<PY
+          import importlib.metadata, westyx_nexus
+          from westyx_nexus._version import SDK_HEADER_VALUE
+          assert importlib.metadata.version("westyx-nexus-sdk") == "${VERSION}"
+          assert westyx_nexus.__version__ == "${VERSION}", westyx_nexus.__version__
+          assert SDK_HEADER_VALUE == "python/${VERSION}", SDK_HEADER_VALUE
+          PY
+
+              echo "==> Building westyx-nexus-openfeature v${VERSION}"
+              (
+                cd nexus_openfeature
+                python -m build --no-isolation
+                python -m twine check --strict dist/*
+                python -m zipfile -l dist/*.whl | grep -q "nexus_openfeature/provider.py"
+              )
+
+              cp -a dist/* /out/sdk/
+              cp -a nexus_openfeature/dist/* /out/openfeature/
+              chown -R "${HOST_UID}:${HOST_GID}" /out
+              ls -la /out/sdk /out/openfeature
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-sdk
+          path: _dist/sdk/
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-openfeature
+          path: _dist/openfeature/
+          retention-days: 7
+
+  publish-pypi-sdk:
+    name: Publish westyx-nexus-sdk to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-sdk
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  publish-pypi-openfeature:
+    name: Publish westyx-nexus-openfeature to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-pypi-sdk]
+    runs-on: ubuntu-latest
+    environment: pypi-openfeature
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-openfeature
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  github-release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-pypi-sdk, publish-pypi-openfeature]
+    runs-on: [self-hosted, build]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create GitHub Release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          NOTES=$(awk -v ver="$VER" '
+            $0 ~ "^## \\[v?" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md)
+          if [ -z "$NOTES" ]; then
+            NOTES="Release ${TAG}"
+          fi
+          gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+
+  notify-nexus-release:
+    name: Notify Nexus Catalog
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-pypi-sdk, publish-pypi-openfeature]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - name: Report release to Nexus dev and prod catalogs
+        env:
+          NEXUS_DEV_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_DEV_SDK_RELEASE_TOKEN }}
+          NEXUS_PROD_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_PROD_SDK_RELEASE_TOKEN }}
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_URL="https://pypi.org/project/westyx-nexus-sdk/${VERSION}/"
+          PAYLOAD=$(printf '{"version":"%s","release_url":"%s"}' "$VERSION" "$RELEASE_URL")
+          notify() {
+            ENV_NAME="$1"
+            BASE_URL="$2"
+            TOKEN="$3"
+            if [ -z "$TOKEN" ]; then
+              echo "Skipping ${ENV_NAME}: token not configured"
+              return 0
+            fi
+            echo "Reporting python ${VERSION} to ${ENV_NAME} (${BASE_URL})..."
+            curl -fsS --max-time 15 -X POST "${BASE_URL}/v1/internal/sdk-versions/python" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD"
+            echo ""
+          }
+          notify "dev"  "https://api.westyx.cloud" "${NEXUS_DEV_SDK_RELEASE_TOKEN:-}" || true
+          notify "prod" "https://api.westyx.dev"   "${NEXUS_PROD_SDK_RELEASE_TOKEN:-}" || true

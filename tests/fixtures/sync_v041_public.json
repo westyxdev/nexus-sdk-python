@@ -1,0 +1,7 @@
+{
+  "synced_at": "2026-11-24T10:00:00Z",
+  "key_type": "pk",
+  "service_kind": "frontend",
+  "configs": {"banner": {"value": "hi", "source": "service"}},
+  "flags": {"checkout.v2": {"is_active": false, "source": "service"}}
+}
