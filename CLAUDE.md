@@ -16,5 +16,4 @@ Tag-driven. Push a semver tag `vX.Y.Z` on a commit reachable from `origin/main`;
 
 ## Docs to update on release
 - This repo's own README
-- This SDK's wiki - a separate git repository (`python.wiki`)
 - This SDK's page in the `public-documentation` repository's `sdks/python` directory, sibling to this repo
