@@ -263,7 +263,8 @@ def test_auth_expiring_renewal_clears_stream_connected_and_notifies_observer(srv
         while client.halt_reason is None and time.time() < deadline:
             time.sleep(0.02)
         assert client.stream_connected is False
-        assert disconnects[0] is None and len(disconnects) == 2
+        assert disconnects[0] is None
+        assert len(disconnects) == 2
     finally:
         first_done.set()
         release_second.set()
