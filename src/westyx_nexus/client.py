@@ -2118,6 +2118,10 @@ def _snapshot_from(data: Mapping[str, Any], response: Reply) -> SyncSnapshot:
 def _reconnect_delay_for(client: _StreamReconnector, ex: BaseException) -> float:
     """Map a stream error to the delay before the next connection attempt."""
     if isinstance(ex, _StreamRenewed):
+        was_active = client._stream_active
+        client._stream_active = False
+        if was_active:
+            _safe_call(client._observer, _ON_DISCONNECTED, None, logger=client._logger)
         return 0.0
     if isinstance(ex, _StreamTooManyRequests):
         return _rate_limited_delay(client, ex.retry_after)
