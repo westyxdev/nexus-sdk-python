@@ -14,7 +14,7 @@ from westyx_nexus import (
     NexusClient,
     NexusConfig,
 )
-from westyx_nexus.client import _cooldown_delay, _transport_error_delay
+from westyx_nexus.client import _StreamRenewed, _cooldown_delay, _reconnect_delay_for, _transport_error_delay
 from westyx_nexus.logger import NOOP_LOGGER
 from westyx_nexus.observer import NOOP_STREAM_OBSERVER
 
@@ -123,6 +123,20 @@ def test_a_cooldown_resets_the_count_and_the_backoff() -> None:
     state = _State(_stream_failures=2, _stream_backoff_index=4)
     _cooldown_delay(state, FALLBACK_REASON_MAX_ERRORS)  # type: ignore[arg-type]
     assert (state._stream_failures, state._stream_backoff_index) == (0, 0)
+
+
+def test_stream_renewed_clears_stream_active_before_reconnect() -> None:
+    disconnects: list[object] = []
+
+    class Obs:
+        def on_disconnected(self, err: object) -> None:
+            disconnects.append(err)
+
+    state = _State(_stream_active=True, _observer=Obs())
+    delay = _reconnect_delay_for(state, _StreamRenewed())  # type: ignore[arg-type]
+    assert delay == 0.0
+    assert state._stream_active is False
+    assert disconnects == [None]
 
 
 def _chunks_that_must_not_be_exhausted():  # type: ignore[no-untyped-def]

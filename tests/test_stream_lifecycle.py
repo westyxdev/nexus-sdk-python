@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -215,6 +217,107 @@ def test_a_burst_of_auth_expiring_frames_renews_the_session_once(srv: Scripted) 
         assert srv.count("/v1/auth/token-exchange") <= 2
     finally:
         client.close()
+
+
+def test_auth_expiring_renewal_clears_stream_connected_and_notifies_observer(srv: Scripted) -> None:
+    srv.reply("/v1/auth/token-exchange", Reply(200, {"session_token": "s", "expires_in": 3600}))
+    first_done = threading.Event()
+    second_entered = threading.Event()
+    release_second = threading.Event()
+    calls = 0
+
+    def stream_reply(_m: str, _h: dict[str, str]) -> Reply:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Reply(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                chunks=[b"event: auth_expiring\ndata: {}\n\n", b": keepalive\n\n"],
+                pause=0.05,
+                until=first_done,
+            )
+        second_entered.set()
+        release_second.wait(5)
+        return Reply(423, {"error": "service_locked"})
+
+    srv.reply("/v1/stream", stream_reply)
+    disconnects: list[object] = []
+
+    class Obs:
+        def on_disconnected(self, err: object) -> None:
+            disconnects.append(err)
+
+    cfg = NexusConfig(
+        base_url=srv.url,
+        stream_observer=Obs(),  # type: ignore[arg-type]
+        wif=WIFConfig(enabled=True, token_source=lambda: "oidc"),
+    )
+    client = NexusClient.create(cfg)
+    try:
+        assert second_entered.wait(5)
+        assert client.stream_connected is False
+        assert disconnects == [None]
+        release_second.set()
+        deadline = time.time() + 5
+        while client.halt_reason is None and time.time() < deadline:
+            time.sleep(0.02)
+        assert client.stream_connected is False
+        assert disconnects[0] is None and len(disconnects) == 2
+    finally:
+        first_done.set()
+        release_second.set()
+        client.close()
+
+
+async def test_async_auth_expiring_renewal_clears_stream_connected_and_notifies_observer(
+    srv: Scripted,
+) -> None:
+    srv.reply("/v1/auth/token-exchange", Reply(200, {"session_token": "s", "expires_in": 3600}))
+    first_done = threading.Event()
+    second_entered = threading.Event()
+    release_second = threading.Event()
+    calls = 0
+
+    def stream_reply(_m: str, _h: dict[str, str]) -> Reply:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Reply(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                chunks=[b"event: auth_expiring\ndata: {}\n\n", b": keepalive\n\n"],
+                pause=0.05,
+                until=first_done,
+            )
+        second_entered.set()
+        release_second.wait(5)
+        return Reply(503)
+
+    srv.reply("/v1/stream", stream_reply)
+    disconnects: list[object] = []
+
+    class Obs:
+        def on_disconnected(self, err: object) -> None:
+            disconnects.append(err)
+
+    cfg = NexusConfig(
+        base_url=srv.url,
+        stream_observer=Obs(),  # type: ignore[arg-type]
+        wif=WIFConfig(enabled=True, token_source=lambda: "oidc"),
+    )
+    client = await AsyncNexusClient.create(cfg)
+    try:
+        deadline = time.time() + 5
+        while not second_entered.is_set() and time.time() < deadline:
+            await asyncio.sleep(0.02)
+        assert second_entered.is_set()
+        assert client.stream_connected is False
+        assert disconnects == [None]
+    finally:
+        first_done.set()
+        release_second.set()
+        await client.close()
 
 
 def test_a_refusal_from_the_token_exchange_holds_the_stream(srv: Scripted, monkeypatch: pytest.MonkeyPatch) -> None:
