@@ -14,7 +14,7 @@ from westyx_nexus import (
     NexusClient,
     NexusConfig,
 )
-from westyx_nexus.client import _StreamRenewed, _cooldown_delay, _reconnect_delay_for, _transport_error_delay
+from westyx_nexus.client import _cooldown_delay, _reconnect_delay_for, _StreamRenewed, _transport_error_delay
 from westyx_nexus.logger import NOOP_LOGGER
 from westyx_nexus.observer import NOOP_STREAM_OBSERVER
 
