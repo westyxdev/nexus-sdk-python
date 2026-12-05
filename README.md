@@ -16,7 +16,7 @@ within milliseconds of a change. Sync and async clients, Django / FastAPI / Flas
 | `westyx-nexus-openfeature` | The OpenFeature provider (`nexus_openfeature.NexusProvider`) |
 
 The two release together and share one version number. Python 3.11 or newer; every release is
-tested on 3.11 through 3.15. Latest release: **v0.21.1** - see the
+tested on 3.11 through 3.15. Latest release: **v0.22.0** - see the
 [version history](https://docs.westyx.dev/sdks/python/version-history).
 
 ## Install

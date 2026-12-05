@@ -25,6 +25,7 @@ API-key flow.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import inspect
 import json
@@ -38,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal, Protocol, TypeGuard, assert_never
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -86,6 +87,11 @@ WIF_PROVIDER_AUTO = WIFProvider.AUTO
 K8S_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"  # noqa: S105  # nosec B105
 AWS_TOKEN_ENV = "AWS_WEB_IDENTITY_TOKEN_FILE"  # noqa: S105  # nosec B105
 AZURE_FEDERATED_TOKEN_ENV = "AZURE_FEDERATED_TOKEN_FILE"  # noqa: S105  # nosec B105
+AZURE_CLIENT_ID_ENV = "AZURE_CLIENT_ID"
+AZURE_TENANT_ID_ENV = "AZURE_TENANT_ID"
+AZURE_AUTHORITY_HOST_ENV = "AZURE_AUTHORITY_HOST"
+ENTRA_CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+ENTRA_TOKEN_TIMEOUT_S = 10.0
 
 DEV_TOKEN_ENV = "WESTYX_DEV_TOKEN"  # noqa: S105  # nosec B105
 DEV_CREDENTIALS_FILENAME = "dev-credentials.json"
@@ -123,6 +129,7 @@ EC2_IMDS_BASE = "http://169.254.169.254"  # NOSONAR(S1313) link-local IMDS
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d{1,2}")
 _REFUSED_AWS_PARTITIONS = ("cn-", "us-iso", "eusc-")
 AZURE_AUDIENCE_PREFIX = "api://"
+_AZURE_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 _UTF8 = "utf-8"
 _CUSTOM_PROVIDER = "custom"
 
@@ -499,7 +506,7 @@ def _auto_detect(cfg: WIFConfig, audience: str, base_url: str) -> WIFCredential:
         return ExchangeCredential(WIFProvider.AWS, _oidc_exchange(_aws_source()))
     azure_path = os.environ.get(AZURE_FEDERATED_TOKEN_ENV)
     if azure_path and os.path.exists(azure_path):
-        return ExchangeCredential(WIFProvider.AZURE, _oidc_exchange(_azure_federated_source()))
+        return ExchangeCredential(WIFProvider.AZURE, _azure_exchange_source(cfg))
     if _probe_metadata(GCP_METADATA_PROBE_URL, {"Metadata-Flavor": "Google"}):
         return ExchangeCredential(WIFProvider.GCP, _oidc_exchange(_gcp_source(audience)))
     if _probe_metadata(AZURE_METADATA_PROBE_URL, {"Metadata": "true"}):
@@ -515,30 +522,131 @@ def _auto_detect(cfg: WIFConfig, audience: str, base_url: str) -> WIFCredential:
     )
 
 
-def _azure_exchange_source(cfg: WIFConfig) -> ExchangeSource:
-    """Pick the Azure credential path (finding A / F-1A): the AKS Workload
-    Identity projected token file when present, otherwise the IMDS
-    managed-identity endpoint. The IMDS path refuses the generic default
-    audience - Azure AD rejects a bare ``westyx-nexus`` resource, so failing
-    fast with guidance beats a confusing 400 from IMDS.
+def _azure_exchange_source(
+    cfg: WIFConfig,
+    *,
+    allow_loopback_http: bool = False,
+    entra_client: httpx.Client | None = None,
+) -> ExchangeSource:
+    """Pick the Azure credential path:
+    - AKS Workload Identity ($AZURE_FEDERATED_TOKEN_FILE) with an api:// audience:
+      exchange the projected JWT at Entra ID's v2.0 token endpoint.
+    - AKS Workload Identity without an api:// audience: send the projected JWT
+      directly (backward-compatible path).
+    - Otherwise: Azure IMDS managed-identity endpoint (requires api://<client-id>).
     """
-    return _oidc_exchange(_azure_source_for_token(cfg))
+    return _oidc_exchange(
+        _azure_source_for_token(
+            cfg,
+            allow_loopback_http=allow_loopback_http,
+            entra_client=entra_client,
+        )
+    )
 
 
-def _azure_source_for_token(cfg: WIFConfig) -> TokenSource:
+def _is_valid_azure_api_audience(audience: str) -> bool:
+    """Return True if audience is a well-formed Entra ID Application ID URI (api://<client-id>)."""
+    if not audience.startswith(AZURE_AUDIENCE_PREFIX):
+        return False
+    if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) > 0x7E for ch in audience):
+        return False
+    if "?" in audience or "#" in audience:
+        return False
+    app_id = audience[len(AZURE_AUDIENCE_PREFIX):].rstrip("/")
+    return bool(app_id)
+
+
+def _validate_azure_client_id(raw: str) -> str:
+    client_id = raw.strip()
+    if not client_id:
+        raise NexusWIFNotConfiguredError(f"{AZURE_CLIENT_ID_ENV} is not set")
+    if len(client_id) > 255 or any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in client_id):
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_CLIENT_ID_ENV}")
+    return client_id
+
+
+def _validate_azure_tenant_id(raw: str) -> str:
+    tenant = raw.strip()
+    if not tenant:
+        raise NexusWIFNotConfiguredError(f"{AZURE_TENANT_ID_ENV} is not set")
+    if (
+        len(tenant) > 255
+        or tenant.startswith(".")
+        or tenant.endswith(".")
+        or ".." in tenant
+        or not _AZURE_TENANT_ID_RE.fullmatch(tenant)
+    ):
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_TENANT_ID_ENV}")
+    return tenant
+
+
+def _validate_azure_authority_host(raw: str, *, allow_loopback_http: bool = False) -> str:
+    trimmed = raw.strip()
+    if not trimmed:
+        raise NexusWIFNotConfiguredError(f"{AZURE_AUTHORITY_HOST_ENV} is not set")
+    if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) > 0x7E for ch in trimmed):
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: it does not parse as a URL")
+    try:
+        parts = urlsplit(trimmed)
+    except ValueError as exc:
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: it does not parse as a URL") from exc
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise NexusWIFNotConfiguredError(
+            f"invalid {AZURE_AUTHORITY_HOST_ENV}: credentials in the URL are not allowed"
+        )
+    if parts.query or "?" in trimmed:
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: a query string is not allowed")
+    if parts.fragment or "#" in trimmed:
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: a fragment is not allowed")
+    if not parts.netloc or not parts.hostname:
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: missing host")
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: invalid port") from exc
+    if parts.path not in ("", "/"):
+        raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: a path is not allowed")
+    scheme = parts.scheme.lower()
+    if scheme != "https" and not (
+        scheme == "http" and allow_loopback_http and _transport.is_loopback_host(parts.hostname)
+    ):
+        raise NexusWIFNotConfiguredError(f"{AZURE_AUTHORITY_HOST_ENV} must use https")
+    return f"{scheme}://{parts.netloc}"
+
+
+def _azure_source_for_token(
+    cfg: WIFConfig,
+    *,
+    allow_loopback_http: bool = False,
+    entra_client: httpx.Client | None = None,
+) -> TokenSource:
     path = os.environ.get(AZURE_FEDERATED_TOKEN_ENV)
     if path:
-        # Prefer the projected federated token file (AKS Workload Identity).
-        # Its audience is fixed by the federated credential on the Azure side -
-        # no IMDS call and no SDK-side resource string to get wrong.
+        audience = cfg.audience or ""
+        if audience.strip().startswith(AZURE_AUDIENCE_PREFIX):
+            if not _is_valid_azure_api_audience(audience):
+                raise NexusWIFNotConfiguredError(
+                    "The AKS Entra ID path requires WIFConfig.audience set to your app "
+                    "registration's Application ID URI in the form api://<client-id>."
+                )
+            client_id = _validate_azure_client_id(os.environ.get(AZURE_CLIENT_ID_ENV, ""))
+            tenant_id = _validate_azure_tenant_id(os.environ.get(AZURE_TENANT_ID_ENV, ""))
+            authority_host = _validate_azure_authority_host(
+                os.environ.get(AZURE_AUTHORITY_HOST_ENV, ""),
+                allow_loopback_http=allow_loopback_http,
+            )
+            return _azure_entra_source(
+                authority_host=authority_host,
+                tenant_id=tenant_id,
+                client_id=client_id,
+                audience=audience,
+                http_client=entra_client,
+            )
+        # Backward-compatible path: projected federated JWT without an api:// audience.
         return _azure_federated_source()
     audience = cfg.audience or ""
     # No trimming: a padded value is a configuration mistake, not something to repair.
-    if (
-        not audience.startswith(AZURE_AUDIENCE_PREFIX)
-        or audience == AZURE_AUDIENCE_PREFIX
-        or any(ch.isspace() for ch in audience)
-    ):
+    if not _is_valid_azure_api_audience(audience):
         raise NexusWIFNotConfiguredError(
             "The Azure IMDS path requires WIFConfig.audience set to your app "
             "registration's Application ID URI in the form api://<client-id>; "
@@ -617,6 +725,84 @@ def _aws_source() -> Callable[[], str]:
         if not path:
             raise NexusWIFNotConfiguredError(f"{AWS_TOKEN_ENV} is not set")
         return read_token_file(path, "the AWS web-identity token").strip()
+
+    return get_token
+
+
+def _entra_client() -> httpx.Client:
+    # Refuse redirects so client_assertion is never forwarded to another host,
+    # keep no cookies, and bound every request to ENTRA_TOKEN_TIMEOUT_S.
+    return httpx.Client(
+        timeout=ENTRA_TOKEN_TIMEOUT_S,
+        follow_redirects=False,
+        cookies=_transport.no_cookies(),
+    )
+
+
+def _azure_entra_source(
+    *,
+    authority_host: str,
+    tenant_id: str,
+    client_id: str,
+    audience: str,
+    http_client: httpx.Client | None = None,
+) -> Callable[[], str]:
+    """Exchange the AKS Workload Identity projected JWT from
+    ``$AZURE_FEDERATED_TOKEN_FILE`` at Entra ID's v2.0 token endpoint for an
+    Entra ID access token scoped to ``<audience>/.default``.
+    """
+    endpoint = f"{authority_host}/{tenant_id}/oauth2/v2.0/token"
+    scope = f"{audience.rstrip('/')}/.default"
+    read_federated = _azure_federated_source()
+
+    def get_token() -> str:
+        assertion = valid_token(read_federated(), "Azure federated token")
+        form_body = urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": client_id,
+                "client_assertion_type": ENTRA_CLIENT_ASSERTION_TYPE,
+                "client_assertion": assertion,
+                "scope": scope,
+            }
+        ).encode("ascii")
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        }
+        deadline = _clock.monotonic() + 2 * ENTRA_TOKEN_TIMEOUT_S
+        client_cm = contextlib.nullcontext(http_client) if http_client is not None else _entra_client()
+        try:
+            with (
+                client_cm as client,
+                client.stream("POST", endpoint, headers=headers, content=form_body) as resp,
+            ):
+                if 300 <= resp.status_code < 400:
+                    raise NexusWIFTokenExchangeFailedError(
+                        f"Azure Entra ID token endpoint returned redirect HTTP {resp.status_code} - refusing to follow"
+                    )
+                if resp.status_code != 200:
+                    raise NexusWIFTokenExchangeFailedError(
+                        f"Azure Entra ID token endpoint returned HTTP {resp.status_code}"
+                    )
+                try:
+                    _transport.require_identity(resp.headers)
+                    body = _transport.read_bounded(
+                        _transport.raw_chunks(resp),
+                        limit=METADATA_MAX_BYTES,
+                        deadline=deadline,
+                    )
+                except NexusError as exc:
+                    raise NexusWIFTokenExchangeFailedError("Azure Entra ID token response refused") from exc
+        except httpx.HTTPError as exc:
+            raise NexusWIFTokenExchangeFailedError("Azure Entra ID token exchange failed") from exc
+        try:
+            data = json.loads(body)
+        except ValueError as exc:
+            raise NexusWIFTokenExchangeFailedError("Azure Entra ID token response was not valid JSON") from exc
+        raw = data.get("access_token") if isinstance(data, dict) else None
+        return valid_token(raw, "Azure Entra ID access_token")
 
     return get_token
 

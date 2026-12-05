@@ -5,6 +5,7 @@ no cookies, the SDK header, and one status-to-exception mapping.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -66,6 +67,21 @@ class Reply:
     status: int
     headers: httpx.Headers
     body: bytes
+
+
+def is_loopback_host(hostname: str) -> bool:
+    """Return ``True`` for a loopback hostname, where plain http is allowed in dev/tests.
+
+    Takes ``SplitResult.hostname`` (lowercased, no port, no IPv6 brackets) - never
+    the raw ``netloc``, whose userinfo would otherwise decide the answer.
+    Covers ``localhost``, IPv4 loopback (``127.0.0.0/8``), and IPv6 ``::1``.
+    """
+    if hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 def sdk_headers(extra: Mapping[str, str] | None = None) -> dict[str, str]:

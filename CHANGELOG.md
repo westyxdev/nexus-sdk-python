@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.22.0] - 2026-12-05
+
+### Added
+
+- **AKS Workload Identity Entra ID `client_assertion` exchange:** when `$AZURE_FEDERATED_TOKEN_FILE`,
+  `$AZURE_CLIENT_ID`, `$AZURE_TENANT_ID`, and `$AZURE_AUTHORITY_HOST` are set and `WIFConfig.audience`
+  is configured to an Entra ID Application ID URI (`api://<client-id>`), the `azure` WIF provider
+  (including `provider="auto"`) exchanges the projected federated JWT at
+  `${AZURE_AUTHORITY_HOST}/${AZURE_TENANT_ID}/oauth2/v2.0/token` (`grant_type=client_credentials`,
+  `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`,
+  `scope=<audience>/.default`) to obtain an Entra ID access token for a Nexus `azure` trust policy.
+  Without an `api://...` audience, the direct `$AZURE_FEDERATED_TOKEN_FILE` path (for a Nexus
+  `kubernetes` trust policy) stays unchanged.
+
+### Changed
+
+- **AKS Workload Identity with `audience="api://<client-id>"`:** deployments that previously set an
+  `api://...` `WIFConfig.audience` alongside `$AZURE_FEDERATED_TOKEN_FILE` (including
+  `provider="auto"`) now perform the Entra ID token exchange instead of posting the projected AKS
+  JWT directly. If your Nexus trust policy is still configured for the AKS OIDC issuer
+  (`kubernetes`), either clear `WIFConfig.audience` to keep the direct path or switch the trust
+  policy to `azure`.
+- Tightened `api://` audience validation (also applied to the Azure IMDS path) to reject empty IDs
+  such as `api:///`, query strings (`?`), fragments (`#`), and characters outside printable ASCII.
+- `westyx-nexus-openfeature` requires `westyx-nexus-sdk>=0.22.0`.
+
+### Security
+
+- Validates `AZURE_AUTHORITY_HOST` (HTTPS required, rejects userinfo, query strings, fragments, and
+  extra paths), `AZURE_TENANT_ID`, and `AZURE_CLIENT_ID`; refuses HTTP redirects, bounds response
+  bodies to 64 KiB, enforces a 10 s timeout, and never includes `client_assertion`, `access_token`,
+  or Entra error response bodies in SDK errors.
+
 ## [0.21.1] - 2026-11-30
 
 ### Changed
