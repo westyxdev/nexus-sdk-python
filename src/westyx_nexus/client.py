@@ -14,7 +14,6 @@ import atexit
 import contextlib
 import hashlib
 import inspect
-import ipaddress
 import math
 import os
 import secrets
@@ -455,19 +454,7 @@ def _safe_unlink(path: Path) -> None:
         pass
 
 
-def _is_loopback_host(hostname: str) -> bool:
-    """Return ``True`` for a loopback hostname, where plain http is allowed in dev.
-
-    Takes ``SplitResult.hostname`` (lowercased, no port, no IPv6 brackets) - never
-    the raw ``netloc``, whose userinfo would otherwise decide the answer.
-    Covers ``localhost``, IPv4 loopback (``127.0.0.0/8``), and IPv6 ``::1``.
-    """
-    if hostname == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        return False
+_is_loopback_host = _transport.is_loopback_host
 
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
