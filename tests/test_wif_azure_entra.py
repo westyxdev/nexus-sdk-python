@@ -506,9 +506,10 @@ def test_auto_detect_routes_aks_federated_file_through_azure_resolver(
     assert cred.source() == {"oidc_token": "aks-auto-jwt"}
 
     # With api:// audience -> Entra ID path (requires AZURE_CLIENT_ID/TENANT_ID/AUTHORITY_HOST).
+    entra_cfg = WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-id")
     with pytest.raises(NexusWIFNotConfiguredError, match=wif.AZURE_CLIENT_ID_ENV):
         wif.resolve_credential(
-            WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-id"),
+            entra_cfg,
             base_url="https://svc.westyx.dev",
             base_host="svc.westyx.dev",
         )
