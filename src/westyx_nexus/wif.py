@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal, Protocol, TypeGuard, assert_never
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import SplitResult, urlencode, urlsplit
 
 import httpx
 
@@ -580,10 +580,7 @@ def _validate_azure_tenant_id(raw: str) -> str:
     return tenant
 
 
-def _validate_azure_authority_host(raw: str, *, allow_loopback_http: bool = False) -> str:
-    trimmed = raw.strip()
-    if not trimmed:
-        raise NexusWIFNotConfiguredError(f"{AZURE_AUTHORITY_HOST_ENV} is not set")
+def _parse_azure_authority_parts(trimmed: str) -> SplitResult:
     if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) > 0x7E for ch in trimmed):
         raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: it does not parse as a URL")
     try:
@@ -598,6 +595,14 @@ def _validate_azure_authority_host(raw: str, *, allow_loopback_http: bool = Fals
         raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: a query string is not allowed")
     if parts.fragment or "#" in trimmed:
         raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: a fragment is not allowed")
+    return parts
+
+
+def _validate_azure_authority_host(raw: str, *, allow_loopback_http: bool = False) -> str:
+    trimmed = raw.strip()
+    if not trimmed:
+        raise NexusWIFNotConfiguredError(f"{AZURE_AUTHORITY_HOST_ENV} is not set")
+    parts = _parse_azure_authority_parts(trimmed)
     if not parts.netloc or not parts.hostname:
         raise NexusWIFNotConfiguredError(f"invalid {AZURE_AUTHORITY_HOST_ENV}: missing host")
     try:
