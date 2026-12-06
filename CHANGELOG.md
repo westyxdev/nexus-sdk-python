@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.22.1] - 2026-12-06
+
+### Fixed
+
+- **WIF `auto` detection order:** check `$AWS_WEB_IDENTITY_TOKEN_FILE` and
+  `$AZURE_FEDERATED_TOKEN_FILE` before `/var/run/secrets/kubernetes.io/serviceaccount/token`, so
+  EKS IRSA and AKS Workload Identity pods using `provider="auto"` select `aws` or `azure`
+  (including Entra ID `client_assertion` exchange when `audience` is `api://<client-id>`) instead
+  of the mounted Kubernetes ServiceAccount token.
+- `westyx-nexus-openfeature` requires `westyx-nexus-sdk>=0.22.1`.
+
+### Changed
+
+- **Upgrade note (`provider="auto"` on EKS IRSA / AKS pods):** pods that mount both the default
+  Kubernetes ServiceAccount token and `$AWS_WEB_IDENTITY_TOKEN_FILE` or
+  `$AZURE_FEDERATED_TOKEN_FILE` now send the cloud-projected token (or Entra ID access token when
+  `audience` is `api://...`) instead of the ServiceAccount token. Deployments relying on a
+  `kubernetes` trust policy matched to the ServiceAccount token should either update the trust
+  policy or set `provider="kubernetes"` explicitly.
+
 ## [0.22.0] - 2026-12-05
 
 ### Added

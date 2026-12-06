@@ -621,3 +621,112 @@ async def test_async_client_end_to_end_with_aks_entra_wif(
     async with await AsyncNexusClient.create(cfg) as client:
         assert client.halt_reason is None
     assert exchanged_tokens == ["entra-v2-async-jwt"]
+
+
+def test_auto_detect_prefers_aws_over_kubernetes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    k8s_file = tmp_path / "k8s-sa-token"
+    k8s_file.write_text("k8s-sa-jwt", encoding="utf-8")
+    aws_file = tmp_path / "aws-irsa-token"
+    aws_file.write_text("aws-irsa-jwt", encoding="utf-8")
+    azure_file = tmp_path / "azure-federated-token"
+    azure_file.write_text("azure-aks-jwt", encoding="utf-8")
+
+    monkeypatch.setattr(wif, "K8S_TOKEN_PATH", str(k8s_file))
+    monkeypatch.setenv(wif.AWS_TOKEN_ENV, str(aws_file))
+    monkeypatch.setenv(wif.AZURE_FEDERATED_TOKEN_ENV, str(azure_file))
+
+    cred = wif.resolve_credential(
+        WIFConfig(enabled=True, provider=WIFProvider.AUTO),
+        base_url="https://svc.westyx.dev",
+        base_host="svc.westyx.dev",
+    )
+    assert cred is not None
+    assert cred.provider == WIFProvider.AWS
+    assert isinstance(cred, wif.ExchangeCredential)
+    assert cred.source() == {"oidc_token": "aws-irsa-jwt"}
+
+
+def test_auto_detect_prefers_azure_federated_over_kubernetes_and_routes_entra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    k8s_file = tmp_path / "k8s-sa-token"
+    k8s_file.write_text("k8s-sa-jwt", encoding="utf-8")
+    azure_file = tmp_path / "azure-federated-token"
+    azure_file.write_text("azure-aks-jwt", encoding="utf-8")
+
+    monkeypatch.setattr(wif, "K8S_TOKEN_PATH", str(k8s_file))
+    monkeypatch.delenv(wif.AWS_TOKEN_ENV, raising=False)
+    monkeypatch.setenv(wif.AZURE_FEDERATED_TOKEN_ENV, str(azure_file))
+
+    # Direct path (no api:// audience) selects azure over k8s.
+    monkeypatch.delenv(wif.AZURE_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(wif.AZURE_TENANT_ID_ENV, raising=False)
+    monkeypatch.delenv(wif.AZURE_AUTHORITY_HOST_ENV, raising=False)
+    direct_cred = wif.resolve_credential(
+        WIFConfig(enabled=True, provider=WIFProvider.AUTO),
+        base_url="https://svc.westyx.dev",
+        base_host="svc.westyx.dev",
+    )
+    assert direct_cred is not None
+    assert direct_cred.provider == WIFProvider.AZURE
+    assert isinstance(direct_cred, wif.ExchangeCredential)
+    assert direct_cred.source() == {"oidc_token": "azure-aks-jwt"}
+
+    # Missing Entra env with api:// audience fails closed rather than falling back to k8s.
+    monkeypatch.setenv(wif.AZURE_TENANT_ID_ENV, "tenant-1")
+    monkeypatch.setenv(wif.AZURE_AUTHORITY_HOST_ENV, "https://login.microsoftonline.com")
+    with pytest.raises(NexusWIFNotConfiguredError, match=wif.AZURE_CLIENT_ID_ENV):
+        wif.resolve_credential(
+            WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-1"),
+            base_url="https://svc.westyx.dev",
+            base_host="svc.westyx.dev",
+        )
+
+    # Full positive Entra exchange with k8s token present.
+    seen_assertions: list[str] = []
+
+    def entra_handler(request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode("utf-8"))
+        seen_assertions.extend(form.get("client_assertion", []))
+        return httpx.Response(200, json={"access_token": "entra-over-k8s-token"})
+
+    monkeypatch.setenv(wif.AZURE_CLIENT_ID_ENV, "client-1")
+    entra_http = httpx.Client(transport=httpx.MockTransport(entra_handler), follow_redirects=False)
+    try:
+        monkeypatch.setattr(wif, "_entra_client", lambda: entra_http)
+
+        entra_cred = wif.resolve_credential(
+            WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-1"),
+            base_url="https://svc.westyx.dev",
+            base_host="svc.westyx.dev",
+        )
+        assert entra_cred is not None
+        assert entra_cred.provider == WIFProvider.AZURE
+        assert isinstance(entra_cred, wif.ExchangeCredential)
+        assert entra_cred.source() == {"oidc_token": "entra-over-k8s-token"}
+        assert seen_assertions == ["azure-aks-jwt"]
+    finally:
+        entra_http.close()
+
+
+def test_auto_detect_falls_back_to_kubernetes_when_aws_and_azure_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    k8s_file = tmp_path / "k8s-sa-token"
+    k8s_file.write_text("k8s-sa-jwt", encoding="utf-8")
+
+    monkeypatch.setattr(wif, "K8S_TOKEN_PATH", str(k8s_file))
+    monkeypatch.setenv(wif.AWS_TOKEN_ENV, str(tmp_path / "missing-aws"))
+    monkeypatch.setenv(wif.AZURE_FEDERATED_TOKEN_ENV, str(tmp_path / "missing-azure"))
+
+    cred = wif.resolve_credential(
+        WIFConfig(enabled=True, provider=WIFProvider.AUTO),
+        base_url="https://svc.westyx.dev",
+        base_host="svc.westyx.dev",
+    )
+    assert cred is not None
+    assert cred.provider == WIFProvider.KUBERNETES
+    assert isinstance(cred, wif.ExchangeCredential)
+    assert cred.source() == {"oidc_token": "k8s-sa-jwt"}

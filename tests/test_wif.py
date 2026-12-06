@@ -30,7 +30,6 @@ from westyx_nexus.wif import (
     WIF_PROVIDER_AWS_IAM,
     WIF_PROVIDER_AZURE,
     WIF_PROVIDER_GCP,
-    WIF_PROVIDER_KUBERNETES,
     clamp_expires_in,
     resolve_exchange_source,
 )
@@ -222,13 +221,16 @@ def test_aws_iam_requires_base_host() -> None:
         resolve_exchange_source(cfg, "")
 
 
-def test_auto_detect_precedence_k8s_first(tmp_path, monkeypatch) -> None:
+def test_auto_detect_precedence_aws_over_k8s(tmp_path, monkeypatch) -> None:
     k8s = tmp_path / "sa-token"
     k8s.write_text("k8s-jwt")
+    irsa = tmp_path / "irsa-token"
+    irsa.write_text("aws-irsa-jwt")
     monkeypatch.setattr(wif, "K8S_TOKEN_PATH", str(k8s))
-    monkeypatch.setenv(wif.AWS_TOKEN_ENV, str(k8s))  # would also match AWS
+    monkeypatch.setenv(wif.AWS_TOKEN_ENV, str(irsa))
+    monkeypatch.delenv(wif.AZURE_FEDERATED_TOKEN_ENV, raising=False)
     _source, provider = resolve_exchange_source(WIFConfig(enabled=True), "svc.example.dev")
-    assert provider == WIF_PROVIDER_KUBERNETES
+    assert provider == WIF_PROVIDER_AWS
 
 
 def test_auto_detect_aws_irsa_needs_file(tmp_path, monkeypatch) -> None:
