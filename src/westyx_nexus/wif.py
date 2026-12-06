@@ -488,9 +488,9 @@ def _auto_detect(cfg: WIFConfig, audience: str, base_url: str) -> WIFCredential:
     """Probe the environment and pick the first provider whose credential
     material is actually present (finding D). Order mirrors the Go reference:
 
-    1. Kubernetes projected service-account token file
-    2. AWS IRSA web-identity token file (env set AND the file exists)
-    3. Azure Workload Identity projected token file
+    1. AWS IRSA web-identity token file (env set AND the file exists)
+    2. Azure Workload Identity projected token file (env set AND the file exists)
+    3. Kubernetes projected service-account token file
     4. GCE metadata server (live reachability probe)
     5. Azure IMDS (live reachability probe; requires an api://<client-id> audience)
     6. developer credentials - ALWAYS last, so a real cloud identity wins
@@ -499,14 +499,14 @@ def _auto_detect(cfg: WIFConfig, audience: str, base_url: str) -> WIFCredential:
     alone (e.g. a developer laptop's ``~/.aws/credentials``) are too weak a
     signal. Select ``provider="aws_iam"`` explicitly.
     """
-    if os.path.exists(K8S_TOKEN_PATH):
-        return ExchangeCredential(WIFProvider.KUBERNETES, _oidc_exchange(_kubernetes_source()))
     aws_path = os.environ.get(AWS_TOKEN_ENV)
     if aws_path and os.path.exists(aws_path):
         return ExchangeCredential(WIFProvider.AWS, _oidc_exchange(_aws_source()))
     azure_path = os.environ.get(AZURE_FEDERATED_TOKEN_ENV)
     if azure_path and os.path.exists(azure_path):
         return ExchangeCredential(WIFProvider.AZURE, _azure_exchange_source(cfg))
+    if os.path.exists(K8S_TOKEN_PATH):
+        return ExchangeCredential(WIFProvider.KUBERNETES, _oidc_exchange(_kubernetes_source()))
     if _probe_metadata(GCP_METADATA_PROBE_URL, {"Metadata-Flavor": "Google"}):
         return ExchangeCredential(WIFProvider.GCP, _oidc_exchange(_gcp_source(audience)))
     if _probe_metadata(AZURE_METADATA_PROBE_URL, {"Metadata": "true"}):
@@ -515,8 +515,8 @@ def _auto_detect(cfg: WIFConfig, audience: str, base_url: str) -> WIFCredential:
         return SessionCredential(WIFProvider.DEVELOPER, lambda: _developer_session(base_url))
     raise NexusWIFNotConfiguredError(
         "WIF auto-detect found no matching provider "
-        "(probed: kubernetes service-account file, AWS_WEB_IDENTITY_TOKEN_FILE, "
-        "AZURE_FEDERATED_TOKEN_FILE, GCP metadata server, Azure IMDS, developer "
+        "(probed: AWS_WEB_IDENTITY_TOKEN_FILE, AZURE_FEDERATED_TOKEN_FILE, "
+        "kubernetes service-account file, GCP metadata server, Azure IMDS, developer "
         "credentials). Supply exchange_payload or token_source, or set provider "
         "explicitly."
     )
