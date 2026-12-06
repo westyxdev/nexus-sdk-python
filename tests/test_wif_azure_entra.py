@@ -677,9 +677,10 @@ def test_auto_detect_prefers_azure_federated_over_kubernetes_and_routes_entra(
     # Missing Entra env with api:// audience fails closed rather than falling back to k8s.
     monkeypatch.setenv(wif.AZURE_TENANT_ID_ENV, "tenant-1")
     monkeypatch.setenv(wif.AZURE_AUTHORITY_HOST_ENV, "https://login.microsoftonline.com")
+    missing_env_cfg = WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-1")
     with pytest.raises(NexusWIFNotConfiguredError, match=wif.AZURE_CLIENT_ID_ENV):
         wif.resolve_credential(
-            WIFConfig(enabled=True, provider=WIFProvider.AUTO, audience="api://app-1"),
+            missing_env_cfg,
             base_url="https://svc.westyx.dev",
             base_host="svc.westyx.dev",
         )
