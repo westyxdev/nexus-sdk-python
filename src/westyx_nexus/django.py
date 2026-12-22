@@ -28,7 +28,8 @@ creates its own client. Every ``NEXUS_*`` setting maps to the
 :class:`~westyx_nexus.NexusConfig` field of the same name
 (``NEXUS_TIMEOUT_SECONDS``, ``NEXUS_STREAM_IDLE_TIMEOUT``,
 ``NEXUS_STREAM_OBSERVER``, ``NEXUS_SSE_RECONNECT_COOLDOWN``,
-``NEXUS_LOG_SYNC_ERRORS``, ``NEXUS_LOGGER`` as well).
+``NEXUS_LOG_SYNC_ERRORS``, ``NEXUS_CLOSED_NETWORK``, ``NEXUS_PROXY_PORT``,
+``NEXUS_PROXY_URL``, ``NEXUS_CA_CERT_FILE``, ``NEXUS_LOGGER`` as well).
 
 .. code-block:: python
 

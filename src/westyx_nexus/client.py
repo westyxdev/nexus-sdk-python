@@ -18,6 +18,7 @@ import math
 import os
 import secrets
 import socket
+import ssl
 import stat
 import tempfile
 import threading
@@ -45,7 +46,16 @@ from ._snapshot import (
 )
 from ._transport import ERROR_BODY_BYTES as _ERROR_BODY_BYTES
 from ._transport import Reply
-from .config import SERVICE_ENDPOINT_ENV, NexusConfig, service_endpoint_from_env
+from .config import (
+    CA_CERT_ENV,
+    CLOSED_NETWORK_ENV,
+    DEFAULT_PROXY_PORT,
+    PROXY_PORT_ENV,
+    PROXY_URL_ENV,
+    SERVICE_ENDPOINT_ENV,
+    NexusConfig,
+    service_endpoint_from_env,
+)
 from .errors import (
     NexusClosedError,
     NexusError,
@@ -539,6 +549,119 @@ def _detect_key_type(api_key: str) -> str:
 _ClientT = TypeVar("_ClientT")
 
 
+_TRUE_VALUES = frozenset({"true", "1"})
+_FALSE_VALUES = frozenset({"false", "0"})
+
+
+def _resolve_proxy_port(value: object) -> int:
+    if value is not None:
+        if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 65535):
+            raise ValueError("proxy_port must be an integer between 1 and 65535")
+        return value
+    raw = os.environ.get(PROXY_PORT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_PROXY_PORT
+    if not (raw.isascii() and raw.isdigit()):
+        raise ValueError(f"{PROXY_PORT_ENV} must be an integer between 1 and 65535")
+    port = int(raw)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"{PROXY_PORT_ENV} must be an integer between 1 and 65535")
+    return port
+
+
+def _resolve_closed_network(value: object) -> bool:
+    if value is not None:
+        if not isinstance(value, bool):
+            raise ValueError(f"closed_network must be a bool, got {value!r}")
+        return value
+    raw = os.environ.get(CLOSED_NETWORK_ENV, "").strip().lower()
+    if not raw:
+        return False
+    if raw in _TRUE_VALUES:
+        return True
+    if raw in _FALSE_VALUES:
+        return False
+    raise ValueError(f"{CLOSED_NETWORK_ENV} must be a boolean")
+
+
+def _normalise_proxy_url(raw: str, source: str) -> str:
+    if any(ord(ch) < 0x21 or ord(ch) > 0x7E for ch in raw):
+        raise ValueError(f"{source} contains invalid characters")
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        raise ValueError(f"{source} is not a valid URL") from None
+    if parts.scheme.lower() != "http":
+        raise ValueError(f"{source} must use http://")
+    if not parts.hostname:
+        raise ValueError(f"{source} has no host")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError(f"{source} must not carry credentials (user:password@)")
+    if parts.path not in {"", "/"} or parts.query or parts.fragment or "?" in raw or "#" in raw:
+        raise ValueError(f"{source} must be an origin-only http:// URL - no path, query or fragment")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError(f"{source} has an invalid port") from None
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"{source} has an invalid port")
+    normalised = urlunsplit(("http", parts.netloc.lower(), "", "", ""))
+    try:
+        httpx.URL(normalised)
+    except httpx.InvalidURL:
+        raise ValueError(f"{source} is not a valid URL") from None
+    return normalised
+
+
+def _resolve_network_settings(
+    config: NexusConfig,
+    *,
+    base_url: str,
+    endpoint_source: str,
+) -> tuple[str | None, ssl.SSLContext | bool, bool]:
+    # Always validate proxy_port even when proxy mode is disabled.
+    effective_port = _resolve_proxy_port(config.proxy_port)
+    effective_closed = _resolve_closed_network(config.closed_network)
+
+    if config.proxy_url is not None and not isinstance(config.proxy_url, str):
+        raise TypeError(f"proxy_url must be a str, got {type(config.proxy_url).__name__}")
+    explicit_proxy_url = config.proxy_url.strip() if config.proxy_url else ""
+    if explicit_proxy_url and config.closed_network is False:
+        raise ValueError("proxy_url cannot be set when closed_network is False")
+
+    effective_proxy_url: str | None
+    if config.closed_network is False:
+        effective_proxy_url = None
+    elif explicit_proxy_url:
+        effective_proxy_url = _normalise_proxy_url(explicit_proxy_url, "proxy_url")
+    else:
+        env_proxy_url = os.environ.get(PROXY_URL_ENV, "").strip()
+        if env_proxy_url:
+            effective_proxy_url = _normalise_proxy_url(env_proxy_url, PROXY_URL_ENV)
+        elif effective_closed:
+            effective_proxy_url = f"http://127.0.0.1:{effective_port}"
+        else:
+            effective_proxy_url = None
+
+    if effective_proxy_url is not None and not base_url.startswith("https://"):
+        raise ValueError(f"{endpoint_source} must use https:// when closed-network proxy mode is active")
+
+    if config.ca_cert_file is not None and not isinstance(config.ca_cert_file, str):
+        raise TypeError(f"ca_cert_file must be a str, got {type(config.ca_cert_file).__name__}")
+    explicit_ca = config.ca_cert_file.strip() if config.ca_cert_file else ""
+    if explicit_ca:
+        ca_path: str | None = explicit_ca
+        ca_source = "ca_cert_file"
+    else:
+        env_ca = os.environ.get(CA_CERT_ENV, "").strip()
+        ca_path = env_ca or None
+        ca_source = CA_CERT_ENV
+    # Disable trust_env only when Nexus proxy is active so ambient HTTPS_PROXY + WESTYX_CA_CERT keeps working.
+    trust_env = effective_proxy_url is None
+    verify = _transport.build_ssl_context(ca_path, source=ca_source, honor_env_certs=not trust_env)
+    return effective_proxy_url, verify, trust_env
+
+
 @dataclass(frozen=True, slots=True)
 class _CreateContext:
     """Config resolved once, shared by the sync and async ``create``."""
@@ -552,6 +675,9 @@ class _CreateContext:
     observer: StreamObserver
     credential: WIFCredential | None
     log_sync_errors: bool
+    proxy_url: str | None
+    verify: ssl.SSLContext | bool
+    trust_env: bool
 
 
 def _resolve_create_context(config: NexusConfig) -> _CreateContext:
@@ -563,6 +689,9 @@ def _resolve_create_context(config: NexusConfig) -> _CreateContext:
     endpoints = _build_endpoints(base_url, source)
     if not isinstance(config.log_sync_errors, bool):
         raise ValueError(f"log_sync_errors must be a bool, got {config.log_sync_errors!r}")
+    proxy_url, verify, trust_env = _resolve_network_settings(
+        config, base_url=endpoints.base_url, endpoint_source=source
+    )
     return _CreateContext(
         endpoints=endpoints,
         key_type=_detect_key_type(config.api_key) if config.api_key else _KEY_TYPE_SK,
@@ -577,6 +706,9 @@ def _resolve_create_context(config: NexusConfig) -> _CreateContext:
             config.wif, base_url=endpoints.base_url, base_host=endpoints.host
         ),
         log_sync_errors=config.log_sync_errors,
+        proxy_url=proxy_url,
+        verify=verify,
+        trust_env=trust_env,
     )
 
 
@@ -1487,15 +1619,29 @@ class NexusClient(_ReadAPI):
         :raises ValueError: when ``base_url`` or auth is missing/invalid.
         """
         ctx = _resolve_create_context(config)
-        sync_http = _transport.new_client(ctx.timeout)
+        sync_http = _transport.new_client(
+            ctx.timeout, proxy=ctx.proxy_url, verify=ctx.verify, trust_env=ctx.trust_env
+        )
         # The stream client must not inherit the sync timeout; its read deadline is the liveness deadline.
-        stream_http = _transport.new_client(_stream_timeout(ctx.timeout, ctx.stream_idle))
+        stream_http = _transport.new_client(
+            _stream_timeout(ctx.timeout, ctx.stream_idle),
+            proxy=ctx.proxy_url,
+            verify=ctx.verify,
+            trust_env=ctx.trust_env,
+        )
         client = _construct_client(
             cls, config=config, ctx=ctx, sync_http=sync_http, stream_http=stream_http
         )
         client._http_factory = lambda: (
-            _transport.new_client(ctx.timeout),
-            _transport.new_client(_stream_timeout(ctx.timeout, ctx.stream_idle)),
+            _transport.new_client(
+                ctx.timeout, proxy=ctx.proxy_url, verify=ctx.verify, trust_env=ctx.trust_env
+            ),
+            _transport.new_client(
+                _stream_timeout(ctx.timeout, ctx.stream_idle),
+                proxy=ctx.proxy_url,
+                verify=ctx.verify,
+                trust_env=ctx.trust_env,
+            ),
         )
 
         try:
