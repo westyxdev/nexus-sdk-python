@@ -613,6 +613,41 @@ def _normalise_proxy_url(raw: str, source: str) -> str:
     return normalised
 
 
+def _optional_trimmed_str(value: object, field_name: str) -> str:
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a str, got {type(value).__name__}")
+    return value.strip() if value else ""
+
+
+def _resolve_effective_proxy_url(
+    config: NexusConfig,
+    *,
+    effective_closed: bool,
+    effective_port: int,
+) -> str | None:
+    explicit_proxy_url = _optional_trimmed_str(config.proxy_url, "proxy_url")
+    if explicit_proxy_url and config.closed_network is False:
+        raise ValueError("proxy_url cannot be set when closed_network is False")
+    if config.closed_network is False:
+        return None
+    if explicit_proxy_url:
+        return _normalise_proxy_url(explicit_proxy_url, "proxy_url")
+    env_proxy_url = os.environ.get(PROXY_URL_ENV, "").strip()
+    if env_proxy_url:
+        return _normalise_proxy_url(env_proxy_url, PROXY_URL_ENV)
+    if effective_closed:
+        return f"http://127.0.0.1:{effective_port}"
+    return None
+
+
+def _resolve_ca_cert_source(value: object) -> tuple[str | None, str]:
+    explicit_ca = _optional_trimmed_str(value, "ca_cert_file")
+    if explicit_ca:
+        return explicit_ca, "ca_cert_file"
+    env_ca = os.environ.get(CA_CERT_ENV, "").strip()
+    return (env_ca or None), CA_CERT_ENV
+
+
 def _resolve_network_settings(
     config: NexusConfig,
     *,
@@ -622,40 +657,12 @@ def _resolve_network_settings(
     # Always validate proxy_port even when proxy mode is disabled.
     effective_port = _resolve_proxy_port(config.proxy_port)
     effective_closed = _resolve_closed_network(config.closed_network)
-
-    if config.proxy_url is not None and not isinstance(config.proxy_url, str):
-        raise TypeError(f"proxy_url must be a str, got {type(config.proxy_url).__name__}")
-    explicit_proxy_url = config.proxy_url.strip() if config.proxy_url else ""
-    if explicit_proxy_url and config.closed_network is False:
-        raise ValueError("proxy_url cannot be set when closed_network is False")
-
-    effective_proxy_url: str | None
-    if config.closed_network is False:
-        effective_proxy_url = None
-    elif explicit_proxy_url:
-        effective_proxy_url = _normalise_proxy_url(explicit_proxy_url, "proxy_url")
-    else:
-        env_proxy_url = os.environ.get(PROXY_URL_ENV, "").strip()
-        if env_proxy_url:
-            effective_proxy_url = _normalise_proxy_url(env_proxy_url, PROXY_URL_ENV)
-        elif effective_closed:
-            effective_proxy_url = f"http://127.0.0.1:{effective_port}"
-        else:
-            effective_proxy_url = None
-
+    effective_proxy_url = _resolve_effective_proxy_url(
+        config, effective_closed=effective_closed, effective_port=effective_port
+    )
     if effective_proxy_url is not None and not base_url.startswith("https://"):
         raise ValueError(f"{endpoint_source} must use https:// when closed-network proxy mode is active")
-
-    if config.ca_cert_file is not None and not isinstance(config.ca_cert_file, str):
-        raise TypeError(f"ca_cert_file must be a str, got {type(config.ca_cert_file).__name__}")
-    explicit_ca = config.ca_cert_file.strip() if config.ca_cert_file else ""
-    if explicit_ca:
-        ca_path: str | None = explicit_ca
-        ca_source = "ca_cert_file"
-    else:
-        env_ca = os.environ.get(CA_CERT_ENV, "").strip()
-        ca_path = env_ca or None
-        ca_source = CA_CERT_ENV
+    ca_path, ca_source = _resolve_ca_cert_source(config.ca_cert_file)
     # Disable trust_env only when Nexus proxy is active so ambient HTTPS_PROXY + WESTYX_CA_CERT keeps working.
     trust_env = effective_proxy_url is None
     verify = _transport.build_ssl_context(ca_path, source=ca_source, honor_env_certs=not trust_env)

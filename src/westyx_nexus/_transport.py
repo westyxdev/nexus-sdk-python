@@ -132,13 +132,13 @@ def _env_ssl_context() -> ssl.SSLContext | bool:
     if env_cert_file:
         try:
             return ssl.create_default_context(cafile=env_cert_file)
-        except (OSError, ssl.SSLError):
+        except OSError:
             raise ValueError("SSL_CERT_FILE could not be loaded") from None
     env_cert_dir = os.environ.get("SSL_CERT_DIR", "").strip()
     if env_cert_dir:
         try:
             return ssl.create_default_context(capath=env_cert_dir)
-        except (OSError, ssl.SSLError):
+        except OSError:
             raise ValueError("SSL_CERT_DIR could not be loaded") from None
     return True
 
@@ -158,7 +158,7 @@ def build_ssl_context(
     ctx = ssl.create_default_context()
     # Skip certifi when SSL_CERT_FILE / SSL_CERT_DIR is set so env trust configuration is not widened.
     if not os.environ.get("SSL_CERT_FILE", "").strip() and not os.environ.get("SSL_CERT_DIR", "").strip():
-        with contextlib.suppress(ImportError, OSError, ssl.SSLError):
+        with contextlib.suppress(ImportError, OSError):
             certifi = importlib.import_module("certifi")
             where = getattr(certifi, "where", None)
             if callable(where):
@@ -167,7 +167,7 @@ def build_ssl_context(
                     ctx.load_verify_locations(cafile=ca_bundle)
     try:
         ctx.load_verify_locations(cafile=ca_cert_file)
-    except (OSError, ssl.SSLError):
+    except OSError:
         raise ValueError(f"{source} contains invalid PEM certificate data") from None
     return ctx
 
