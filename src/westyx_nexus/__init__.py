@@ -16,7 +16,15 @@ from ._snapshot import SyncError
 from ._version import VERSION
 from .async_client import AsyncNexusClient
 from .client import NexusClient
-from .config import SERVICE_ENDPOINT_ENV, NexusConfig
+from .config import (
+    CA_CERT_ENV,
+    CLOSED_NETWORK_ENV,
+    DEFAULT_PROXY_PORT,
+    PROXY_PORT_ENV,
+    PROXY_URL_ENV,
+    SERVICE_ENDPOINT_ENV,
+    NexusConfig,
+)
 from .errors import (
     NexusAbAddonNotAvailableError,
     NexusApiError,
@@ -72,6 +80,9 @@ from .wif import (
 __version__ = VERSION
 
 __all__ = [
+    "CA_CERT_ENV",
+    "CLOSED_NETWORK_ENV",
+    "DEFAULT_PROXY_PORT",
     "FALLBACK_REASON_ENVIRONMENT_DISABLED",
     "FALLBACK_REASON_MAX_ERRORS",
     "FALLBACK_REASON_RATE_LIMITED",
@@ -79,6 +90,8 @@ __all__ = [
     "LOGGER_NAME",
     "LOG_STARTUP_ENV",
     "NOOP_STREAM_OBSERVER",
+    "PROXY_PORT_ENV",
+    "PROXY_URL_ENV",
     "SERVICE_ENDPOINT_ENV",
     "WIF_PROVIDER_AUTO",
     "WIF_PROVIDER_AWS",

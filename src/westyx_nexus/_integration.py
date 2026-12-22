@@ -67,4 +67,8 @@ def config_from_settings(get: Callable[[str, Any], Any], owner: str) -> NexusCon
         stream_observer=get("NEXUS_STREAM_OBSERVER", None),
         sse_reconnect_cooldown=get("NEXUS_SSE_RECONNECT_COOLDOWN", None),
         log_sync_errors=get("NEXUS_LOG_SYNC_ERRORS", _DEFAULTS.log_sync_errors),
+        closed_network=get("NEXUS_CLOSED_NETWORK", None),
+        proxy_port=get("NEXUS_PROXY_PORT", None),
+        proxy_url=get("NEXUS_PROXY_URL", None),
+        ca_cert_file=get("NEXUS_CA_CERT_FILE", None),
     )

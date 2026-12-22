@@ -42,6 +42,23 @@ with NexusClient.create(NexusConfig(
 `create()` performs the first sync and starts the live stream; leaving the `with` block (or
 `close()`) stops it, waits for background work, and removes the file-type secrets on disk.
 
+## Closed-network proxy and custom Root CA
+
+For Self-Hosted Nexus reached through `wxnet-sidecar` (or a corporate internal Root CA), configure
+`NexusConfig` or the matching environment variables:
+
+| Field | Env Var | Default | Behavior |
+|---|---|---|---|
+| `closed_network` | `WESTYX_CLOSED_NETWORK` | unset (`False`) | When `True` and no `proxy_url` resolves, routes Nexus HTTP/SSE/token-exchange calls via `http://127.0.0.1:<proxy_port>`. Explicit `False` disables proxy even if env vars are set. |
+| `proxy_port` | `WESTYX_PROXY_PORT` | `24790` | Loopback proxy port (`1..65535`), validated even when proxy mode is disabled. |
+| `proxy_url` | `WESTYX_PROXY_URL` | unset | Origin-only `http://` proxy URL override (no userinfo, path, query, or fragment). Setting it implicitly enables proxy mode. |
+| `ca_cert_file` | `WESTYX_CA_CERT` | unset | PEM Root CA bundle augmenting OS/default roots (usable standalone with ambient `HTTPS_PROXY`). |
+
+Proxy mode requires an `https://` Nexus `base_url` and disables `trust_env` on Nexus clients only so
+`NO_PROXY=*` cannot bypass the sidecar (`SSL_CERT_FILE` / `SSL_CERT_DIR` are still preserved). Cloud
+WIF metadata and Entra ID clients remain isolated. Django and Flask integrations also map
+`NEXUS_CLOSED_NETWORK`, `NEXUS_PROXY_PORT`, `NEXUS_PROXY_URL`, and `NEXUS_CA_CERT_FILE`.
+
 ## Building from source
 
 ```sh

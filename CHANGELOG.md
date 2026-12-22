@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Closed-network HTTP/1.1 `CONNECT` proxy and custom Root CA support:** added `closed_network`
+  (`WESTYX_CLOSED_NETWORK`), `proxy_port` (`WESTYX_PROXY_PORT`, default `24790`), `proxy_url`
+  (`WESTYX_PROXY_URL`), and `ca_cert_file` (`WESTYX_CA_CERT`) to `NexusConfig` for both
+  `NexusClient` (including post-fork `_http_factory` rebuilds) and `AsyncNexusClient`.
+- Custom CA bundles augment default OS/corporate roots (and `certifi` when installed) via
+  `ssl.SSLContext` without replacing standard roots or disabling ambient `HTTPS_PROXY` when only
+  `ca_cert_file` is set.
+- `trust_env=False` is applied only when a Nexus proxy resolves active, preventing `NO_PROXY=*`
+  from bypassing `wxnet-sidecar` while preserving `SSL_CERT_FILE`/`SSL_CERT_DIR` and keeping cloud
+  WIF metadata and Entra ID clients untouched.
+- Django and Flask integrations map `NEXUS_CLOSED_NETWORK`, `NEXUS_PROXY_PORT`, `NEXUS_PROXY_URL`,
+  and `NEXUS_CA_CERT_FILE` in `config_from_settings`.
+
+### Security
+
+- Validates `proxy_url` as origin-only `http://` (rejecting `https://`, userinfo, paths, queries,
+  fragments, and invalid ports) with full redaction from errors and `repr()`, validates `proxy_port`
+  (`1..65535`) even when disabled, requires `https://` Nexus endpoints in proxy mode, and fails fast
+  on missing, unreadable, empty, or malformed PEM files in `ca_cert_file`.
+
 ## [0.22.1] - 2026-12-06
 
 ### Fixed

@@ -35,6 +35,10 @@ def test_every_config_field_is_passed_through() -> None:
         "NEXUS_STREAM_OBSERVER": observer,
         "NEXUS_SSE_RECONNECT_COOLDOWN": [1, 2],
         "NEXUS_LOG_SYNC_ERRORS": False,
+        "NEXUS_CLOSED_NETWORK": False,
+        "NEXUS_PROXY_PORT": 24791,
+        "NEXUS_PROXY_URL": "http://127.0.0.1:24791",
+        "NEXUS_CA_CERT_FILE": "/etc/ssl/nexus-ca.pem",
     }
     config = config_from_settings(settings.get, "westyx_nexus.test")
     assert (config.ttl_seconds, config.stream, config.timeout_seconds) == (30.0, False, 4.0)
@@ -42,6 +46,10 @@ def test_every_config_field_is_passed_through() -> None:
     assert config.stream_observer is observer
     assert config.sse_reconnect_cooldown == [1, 2]
     assert config.log_sync_errors is False
+    assert config.closed_network is False
+    assert config.proxy_port == 24791
+    assert config.proxy_url == "http://127.0.0.1:24791"
+    assert config.ca_cert_file == "/etc/ssl/nexus-ca.pem"
     assert config.logger is None, "no logger setting keeps WESTYX_NEXUS_LOG_STARTUP working"
 
 

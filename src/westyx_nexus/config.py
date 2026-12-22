@@ -12,6 +12,21 @@ from .wif import WIFConfig
 SERVICE_ENDPOINT_ENV = "WESTYX_SERVICE_ENDPOINT"
 """Read for the endpoint when :attr:`NexusConfig.base_url` is empty; ``westyx dev run`` sets it."""
 
+CLOSED_NETWORK_ENV = "WESTYX_CLOSED_NETWORK"
+"""Nullable boolean env var enabling loopback HTTP CONNECT proxy routing."""
+
+PROXY_PORT_ENV = "WESTYX_PROXY_PORT"
+"""Overrides the loopback proxy port (1..65535); defaults to :data:`DEFAULT_PROXY_PORT`."""
+
+PROXY_URL_ENV = "WESTYX_PROXY_URL"
+"""Full ``http://`` proxy URL override (no userinfo, path, query, or fragment)."""
+
+CA_CERT_ENV = "WESTYX_CA_CERT"
+"""Path to a custom Root CA PEM bundle augmenting default trusted roots."""
+
+DEFAULT_PROXY_PORT = 24790
+"""Default loopback HTTP CONNECT proxy port for ``wxnet-sidecar``."""
+
 
 def service_endpoint_from_env() -> str:
     """Return the trimmed ``WESTYX_SERVICE_ENDPOINT``, or ``""`` when it is unset or blank."""
@@ -88,3 +103,20 @@ class NexusConfig:
     #: Log, as a warning, each resource the server reports it did not deliver -
     #: once, when it first appears. :attr:`NexusClient.sync_errors` lists them either way.
     log_sync_errors: bool = True
+
+    #: Route Nexus HTTP/SSE/token-exchange traffic through the closed-network
+    #: HTTP/1.1 CONNECT proxy. ``None`` reads ``WESTYX_CLOSED_NETWORK``; explicit
+    #: ``False`` disables the proxy even when env vars are set.
+    closed_network: bool | None = None
+
+    #: Loopback proxy port (1..65535). ``None`` reads ``WESTYX_PROXY_PORT`` and
+    #: defaults to ``24790``. Validated even when proxy mode is disabled.
+    proxy_port: int | None = None
+
+    #: Full ``http://`` proxy URL override (no userinfo, path, query, or fragment).
+    #: Excluded from ``__repr__`` so accidental credentials never leak in tracebacks.
+    proxy_url: str | None = field(default=None, repr=False)
+
+    #: Path to a custom Root CA PEM file augmenting default trusted roots for
+    #: Nexus TLS connections only. ``None`` reads ``WESTYX_CA_CERT``.
+    ca_cert_file: str | None = None

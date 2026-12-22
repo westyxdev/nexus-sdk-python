@@ -221,8 +221,15 @@ class AsyncNexusClient(_ReadAPI):
         :raises ValueError: when ``base_url`` or auth is missing/invalid.
         """
         ctx = _resolve_create_context(config)
-        sync_http = _transport.new_async_client(ctx.timeout)
-        stream_http = _transport.new_async_client(_stream_timeout(ctx.timeout, ctx.stream_idle))
+        sync_http = _transport.new_async_client(
+            ctx.timeout, proxy=ctx.proxy_url, verify=ctx.verify, trust_env=ctx.trust_env
+        )
+        stream_http = _transport.new_async_client(
+            _stream_timeout(ctx.timeout, ctx.stream_idle),
+            proxy=ctx.proxy_url,
+            verify=ctx.verify,
+            trust_env=ctx.trust_env,
+        )
         client = _construct_client(
             cls, config=config, ctx=ctx, sync_http=sync_http, stream_http=stream_http
         )

@@ -5,8 +5,13 @@ no cookies, the SDK header, and one status-to-exception mapping.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import importlib
 import ipaddress
+import os
 import re
+import ssl
+import stat
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -45,6 +50,8 @@ EXCHANGE_MAX_BYTES = 1024 * 1024
 EVALUATE_MAX_BYTES = 1024 * 1024
 WRITE_MAX_BYTES = 64 * 1024
 ERROR_BODY_BYTES = 4096
+MAX_CA_CERT_BYTES = 10 * 1024 * 1024
+_PEM_CERT_MARKER = b"-----BEGIN CERTIFICATE-----"
 _QUARANTINE_MAX_S = 24 * 60 * 60.0
 _QUARANTINE_MIN_S = 5.0
 _RETRY_AFTER_MIN_S = 5.0
@@ -94,13 +101,110 @@ def no_cookies() -> CookieJar:
     return CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
 
 
-def new_client(timeout: httpx.Timeout | float) -> httpx.Client:
+def _read_ca_cert_checked(ca_cert_file: str, source: str) -> bytes:
+    """Open non-blockingly and verify a regular, bounded PEM file."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(ca_cert_file, flags)
+    except OSError as ex:
+        raise ValueError(f"{source} could not be read: {ex.strerror or 'I/O error'}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{source} must be a regular file")
+        if info.st_size > MAX_CA_CERT_BYTES:
+            raise ValueError(f"{source} exceeds {MAX_CA_CERT_BYTES} bytes")
+        buf = bytearray()
+        while chunk := os.read(fd, 65536):
+            buf += chunk
+            if len(buf) > MAX_CA_CERT_BYTES:
+                raise ValueError(f"{source} exceeds {MAX_CA_CERT_BYTES} bytes")
+        return bytes(buf)
+    except OSError as ex:
+        raise ValueError(f"{source} could not be read: {ex.strerror or 'I/O error'}") from None
+    finally:
+        os.close(fd)
+
+
+def _env_ssl_context() -> ssl.SSLContext | bool:
+    """Preserve SSL_CERT_FILE / SSL_CERT_DIR when httpx trust_env is disabled."""
+    env_cert_file = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_cert_file:
+        try:
+            return ssl.create_default_context(cafile=env_cert_file)
+        except (OSError, ssl.SSLError):
+            raise ValueError("SSL_CERT_FILE could not be loaded") from None
+    env_cert_dir = os.environ.get("SSL_CERT_DIR", "").strip()
+    if env_cert_dir:
+        try:
+            return ssl.create_default_context(capath=env_cert_dir)
+        except (OSError, ssl.SSLError):
+            raise ValueError("SSL_CERT_DIR could not be loaded") from None
+    return True
+
+
+def build_ssl_context(
+    ca_cert_file: str | None,
+    *,
+    source: str = "ca_cert_file",
+    honor_env_certs: bool = False,
+) -> ssl.SSLContext | bool:
+    """Return an ``SSLContext`` augmenting default roots with ``ca_cert_file``, or ``True``."""
+    if ca_cert_file is None:
+        return _env_ssl_context() if honor_env_certs else True
+    data = _read_ca_cert_checked(ca_cert_file, source)
+    if _PEM_CERT_MARKER not in data:
+        raise ValueError(f"{source} contains no PEM certificate")
+    ctx = ssl.create_default_context()
+    # Skip certifi when SSL_CERT_FILE / SSL_CERT_DIR is set so env trust configuration is not widened.
+    if not os.environ.get("SSL_CERT_FILE", "").strip() and not os.environ.get("SSL_CERT_DIR", "").strip():
+        with contextlib.suppress(ImportError, OSError, ssl.SSLError):
+            certifi = importlib.import_module("certifi")
+            where = getattr(certifi, "where", None)
+            if callable(where):
+                ca_bundle = where()
+                if isinstance(ca_bundle, str) and ca_bundle:
+                    ctx.load_verify_locations(cafile=ca_bundle)
+    try:
+        ctx.load_verify_locations(cafile=ca_cert_file)
+    except (OSError, ssl.SSLError):
+        raise ValueError(f"{source} contains invalid PEM certificate data") from None
+    return ctx
+
+
+def new_client(
+    timeout: httpx.Timeout | float,
+    *,
+    proxy: str | None = None,
+    verify: ssl.SSLContext | bool = True,
+    trust_env: bool = True,
+) -> httpx.Client:
     # follow_redirects stays off: a credential-bearing request must never replay its auth to another host.
-    return httpx.Client(timeout=timeout, follow_redirects=False, cookies=no_cookies())
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        cookies=no_cookies(),
+        proxy=proxy,
+        verify=verify,
+        trust_env=trust_env,
+    )
 
 
-def new_async_client(timeout: httpx.Timeout | float) -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, cookies=no_cookies())
+def new_async_client(
+    timeout: httpx.Timeout | float,
+    *,
+    proxy: str | None = None,
+    verify: ssl.SSLContext | bool = True,
+    trust_env: bool = True,
+) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=False,
+        cookies=no_cookies(),
+        proxy=proxy,
+        verify=verify,
+        trust_env=trust_env,
+    )
 
 
 def require_identity(headers: httpx.Headers) -> None:
